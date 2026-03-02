@@ -7,6 +7,14 @@ import android.util.Log;
 import java.util.HashSet;
 import java.util.Set;
 
+/**
+ * PixelPatchesServer is a simple tool used to write changes to a carrier bundle given its active subscription's ID.
+ * The tool currently supports changes about NR NSA, NR SA, VoLTE, VoWiFi, VoNR, 4G/LTE icons, signal bars inflation and cross SIM services.
+ * Please do note that this must be ran with at least shell permissions as normal Android applications don't (and can't) have MODIFY_PHONE_STATE permissions.
+ *
+ * @author DottoXD
+ * @version 0.0.1
+ */
 public class PixelPatchesServer {
     private static final String TAG = "pw.dotto.pixelpatches";
 
@@ -17,15 +25,18 @@ public class PixelPatchesServer {
                 return;
             }
 
+            // A valid & active subscription ID from Telephony.
             int subId = Integer.parseInt(args[0]);
             Log.w(TAG, "Detected subscription ID: " + subId);
 
+            // Fallback subscription ID for invalid IDs.
             if (subId <= 0) {
                 subId = 1;
                 Log.w(TAG, "Changed subscription ID to fallback value (1)");
             }
 
             String action = args[1];
+            // Carrier bundle for the given subscription
             PersistableBundle bundle = getExistingConfig(subId);
 
             if (bundle == null) {
@@ -34,6 +45,7 @@ public class PixelPatchesServer {
             }
 
             if ("get".equals(action)) {
+                // Prints the bundle's PixelPatches state to stdout
                 System.out.println(getState(bundle));
             } else if ("set".equals(action)) {
                 if (args.length < 4) {
@@ -42,8 +54,12 @@ public class PixelPatchesServer {
                     return;
                 }
 
+                // Applies the requested change to the carrier bundle
                 applyOption(bundle, args[2], Boolean.parseBoolean(args[3]));
+                // Overrides the active carrier bundle
                 override(subId, bundle);
+
+                // Logs the bundle's PixelPatches state to both stdout and logcat
                 Log.w(TAG, "Update successful; new state: " + getState(bundle));
                 System.out.println(getState(bundle));
             }
@@ -53,10 +69,18 @@ public class PixelPatchesServer {
         }
     }
 
+    /**
+     * Gets the carrier config Android service
+     *
+     * @return An object which should be the actual carrier config service.
+     * @throws Exception If reflection fails.
+     */
     static Object getCarrierConfigService() throws Exception {
         @SuppressLint("PrivateApi")
         Class<?> smClz = Class.forName("android.os.ServiceManager");
+        // CarrierConfig's IBinder
         Object binder = smClz.getMethod("getService", String.class).invoke(null, "carrier_config");
+
         if (binder == null)
             throw new RuntimeException("Service carrier_config was not found");
 
@@ -66,33 +90,60 @@ public class PixelPatchesServer {
         return stubClz.getMethod("asInterface", Class.forName("android.os.IBinder")).invoke(null, binder);
     }
 
+    /**
+     * Gets the existing carrier bundle for the given subscription.
+     *
+     * @param subId A valid subscription ID.
+     * @return A carrier bundle for the given subscription.
+     * @throws Exception If reflection fails.
+     */
     static PersistableBundle getExistingConfig(int subId) throws Exception {
         Object svc = getCarrierConfigService();
 
         try {
+            // Old & broken method
             return (PersistableBundle) svc.getClass()
                     .getMethod("getConfigForSubId", int.class, String.class)
                     .invoke(svc, subId, "com.android.shell");
         } catch (NoSuchMethodException e) {
+            // Newer & standard method
             return (PersistableBundle) svc.getClass()
                     .getMethod("getConfigForSubId", int.class)
                     .invoke(svc, subId);
         }
     }
 
+    /**
+     * Overrides the carrier bundle for the given subscription.
+     *
+     * @param subId A valid subscription ID.
+     * @param bundle A carrier bundle.
+     * @throws Exception If reflection (or the method's invocation) fails.
+     */
     static void override(int subId, PersistableBundle bundle) throws Exception {
         Object svc = getCarrierConfigService();
 
         try {
+            // Old & possibly broken method...
             svc.getClass().getMethod("overrideConfig", int.class, PersistableBundle.class, boolean.class, String.class)
                     .invoke(svc, subId, bundle, false, "com.android.shell");
         } catch (NoSuchMethodException e) {
+            // Newer method
+            // Persistence is set to false as Android 16+ straight up denies it
             svc.getClass().getMethod("overrideConfig", int.class, PersistableBundle.class, boolean.class)
                     .invoke(svc, subId, bundle, false);
         }
     }
 
+    /**
+     * Applies the requested changes (based on the option chosen by the user) to the given carrier bundle.
+     *
+     * @param bundle A carrier bundle.
+     * @param option The option which shall be modified.
+     * @param value A new boolean value of the option which shall be modified.
+     */
     static void applyOption(PersistableBundle bundle, String option, boolean value) {
+        // Current NR availabilities
         int[] currentNr = bundle.getIntArray(CarrierConfigManager.KEY_CARRIER_NR_AVAILABILITIES_INT_ARRAY);
         if (currentNr == null)
             currentNr = new int[] { CarrierConfigManager.CARRIER_NR_AVAILABILITY_NSA,
@@ -122,6 +173,7 @@ public class PixelPatchesServer {
                 bundle.putBoolean(CarrierConfigManager.KEY_HIDE_LTE_PLUS_DATA_ICON_BOOL, !value);
                 break;
             case "signalinflate":
+                // CarrierConfigManager.KEY_INFLATE_SIGNAL_STRENGTH_BOOL
                 bundle.putBoolean("inflate_signal_strength_bool", value);
                 break;
             case "crosssim":
@@ -131,6 +183,14 @@ public class PixelPatchesServer {
         }
     }
 
+    /**
+     * Adds or removes NR NSA/NR SA from the NR availabilities array.
+     *
+     * @param old The starting NR availabilities array.
+     * @param target Either CarrierConfigManager.CARRIER_NR_AVAILABILITY_NSA or CarrierConfigManager.CARRIER_NR_AVAILABILITY_SA.
+     * @param add If 'target' shall be added or removed (to 'old[]').
+     * @return The updated array.
+     */
     static int[] updateArray(int[] old, int target, boolean add) {
         Set<Integer> set = new HashSet<>();
         if (old != null) {
@@ -154,10 +214,18 @@ public class PixelPatchesServer {
         return res;
     }
 
+    /**
+     * Returns a PixelPatches state based on the provided carrier bundle.
+     * The state only contains the various params which can be changed through PixelPatches, such as NR NSA/NR SA availability...
+     *
+     * @param bundle A carrier bundle.
+     * @return A string containing the PixelPatches state.
+     */
     static String getState(PersistableBundle bundle) {
         boolean nsa = false;
         boolean sa = false;
 
+        // NR capabilities array
         int[] nr = bundle.getIntArray(CarrierConfigManager.KEY_CARRIER_NR_AVAILABILITIES_INT_ARRAY);
 
         if (nr != null) {
